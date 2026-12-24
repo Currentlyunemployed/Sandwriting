@@ -8,7 +8,7 @@ The water on the sand is simulated live: each wave rushes up, foams, slides back
 
 ## Try it
 
-Open the live beach: **[write-in-the-sand-pi.vercel.app](https://write-in-the-sand-pi.vercel.app)**
+Open the live beach: **[sandwriting.vercel.app](https://sandwriting.vercel.app)**
 
 Or download `beach.html` and open it with a double click. Everything is inside that one file.
 
