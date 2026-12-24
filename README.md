@@ -1,4 +1,4 @@
-# Write in the sand
+# Sandwriting
 
 A realistic WebGL beach where you write in the sand and the waves wash it away. Built with React, three.js and GLSL shaders.
 
@@ -8,7 +8,9 @@ The water on the sand is simulated live: each wave rushes up, foams, slides back
 
 ## Try it
 
-Download `beach.html` and open it with a double click. Everything is inside that one file.
+Open the live beach: **[write-in-the-sand-pi.vercel.app](https://write-in-the-sand-pi.vercel.app)**
+
+Or download `beach.html` and open it with a double click. Everything is inside that one file.
 
 To run the source code you need [Node.js](https://nodejs.org):
 
