@@ -19,7 +19,7 @@ export interface BeachParams {
   waveSize: number; waveGap: number; waveReach: number; sandFoam: number; clarity: number; caustics: number; wetShine: number; waterColor: string; sandColor: string;
   glow: number; saturation: number; play: boolean; speed: number; quality: number;
 }
-export interface BeachEvents { onWriting?: (hasWriting: boolean) => void; onView?: (moved: boolean) => void }
+export interface BeachEvents { onWriting?: (hasWriting: boolean) => void; onView?: (moved: boolean) => void; onLost?: () => void; onRestored?: (canvas: HTMLCanvasElement) => void }
 
 /* a pen as the mouse pointer; its tip is where the line starts */
 const PEN = `url("data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32"><path d="M3 29l2-8L22 4a3 3 0 0 1 4.200 0l1.800 1.800a3 3 0 0 1 0 4.200L11 27z" fill="#fff" stroke="#33262a" stroke-width="1.800" stroke-linejoin="round"/><path d="M5 21l6 6M19 7l6 6" stroke="#33262a" stroke-width="1.800"/><path d="M3 29l1-4 3 3z" fill="#33262a"/></svg>')}") 3 29, crosshair`;
@@ -32,7 +32,7 @@ export class BeachRenderer {
   private U: Record<string, THREE.IUniform>; private junk: { dispose(): void }[] = []; private raf = 0; private ro: ResizeObserver; private io: IntersectionObserver; private seen = true;
   private sea!: BeachWater; private left: THREE.WebGLRenderTarget; private leftMat: THREE.ShaderMaterial; private leftPx = new Uint8Array(32 * 32 * 4); private asking = false; private asked = 0; private draw: THREE.WebGLRenderTarget; private main!: THREE.WebGLRenderTarget; private blooms: THREE.WebGLRenderTarget[] = [];
   private stampScene = new THREE.Scene(); private stampGeo: THREE.InstancedBufferGeometry; private segs: number[] = []; private wear: THREE.ShaderMaterial; private down: THREE.ShaderMaterial; private final: THREE.ShaderMaterial;
-  private cloud: THREE.WebGLRenderTarget[]; private cloudMat: THREE.ShaderMaterial; private bake = { strip: 99, into: 0 }; private strips = 32;
+  private cloud: THREE.WebGLRenderTarget[]; private cloudMat: THREE.ShaderMaterial; private sketch: THREE.WebGLRenderTarget[]; private bake!: { strip: number; strips: number; to: THREE.WebGLRenderTarget; quick: boolean }; private skyMs = 0;
   private A: LookState; private B: LookState; private cur: LookState; private mix = 1; private shown: BeachLook;
   private view = { yaw: 0, pitch: 0, up: 0, z: 0, fov: 0 }; private vel = { yaw: 0, pitch: 0, up: 0, z: 0, fov: 0 }; private nudge = { yaw: 0, pitch: 0 };
   private last = 0; private time = 0; private dt = 1 / 60; private scale = 1; private avg = 16; private calm = 0; private failed = 0;
@@ -40,14 +40,15 @@ export class BeachRenderer {
   private box = { any: false, z1: -9, idle: 0, n: 0 };
   stats = { ms: 16, scale: 1 };
 
-  constructor(private host: HTMLElement, private p: BeachParams, private ev: BeachEvents = {}) {
-    const gl = (this.gl = new THREE.WebGLRenderer({ antialias: false, alpha: false, powerPreference: "high-performance", preserveDrawingBuffer: false }));
+  constructor(private host: HTMLElement, private p: BeachParams, private ev: BeachEvents = {}, reuse?: HTMLCanvasElement) {
+    const gl = (this.gl = new THREE.WebGLRenderer({ canvas: reuse, antialias: false, alpha: false, powerPreference: "high-performance", preserveDrawingBuffer: false }));
     gl.outputColorSpace = THREE.LinearSRGBColorSpace; gl.autoClear = false; gl.toneMapping = THREE.NoToneMapping;
     const cv = gl.domElement; Object.assign(cv.style, { position: "absolute", inset: "0", width: "100%", height: "100%", display: "block", touchAction: "none" }); host.prepend(cv);
 
     this.left = this.rt(32, 32, THREE.UnsignedByteType);
     this.draw = this.rt(gl.capabilities.maxTextureSize >= 4096 && p.quality > 0.6 ? 3072 : 2048, gl.capabilities.maxTextureSize >= 4096 && p.quality > 0.6 ? 1536 : 1024, THREE.HalfFloatType);
-    this.cloud = [0, 1].map(() => { const t = this.rt(p.quality > 0.6 ? 3072 : 1536, p.quality > 0.6 ? 1024 : 512, THREE.HalfFloatType); t.texture.generateMipmaps = true; t.texture.minFilter = THREE.LinearMipmapLinearFilter; return t; });
+    const wide = (w: number, h: number) => { const t = this.rt(w, h, THREE.HalfFloatType); t.texture.generateMipmaps = true; t.texture.minFilter = THREE.LinearMipmapLinearFilter; return t; }, fineSky = p.quality > 0.6;
+    this.cloud = [0, 1].map(() => (fineSky ? wide(2560, 864) : wide(1536, 512))); this.sketch = [0, 1].map(() => wide(640, 216));
 
     this.quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2)); this.quad.frustumCulled = false; this.quadScene.add(this.quad);
     const foam = this.bakeTile(S.FOAM_FS, 1024), ripple = this.bakeTile(S.RIPPLE_FS, 1024, THREE.HalfFloatType), grain = this.bakeTile(S.GRAIN_FS, 1024);
@@ -87,12 +88,13 @@ export class BeachRenderer {
     const st = new THREE.Mesh(g, sm); st.frustumCulled = false; this.stampScene.add(st);
     this.clearDraw();
 
-    this.startBake(p.look, 1); while (this.bake.strip < this.strips) this.bakeStrip();
+    // The clouds are heavy to paint. A small, quick picture goes up first; the sharp one is painted a sliver at a time while the beach plays, then fades in
+    this.paint(p.look, true); this.bake.strips = 8; this.bakeStrip(); this.skyMs = this.timed(() => { while (this.bake.strip < 8) this.bakeStrip(); }) * 8 / 7;
     this.mix = 1; this.resize(); this.aim(true); this.touch(); this.calibrate();
     cv.addEventListener("pointerdown", this.onDown); cv.addEventListener("pointermove", this.onMove); cv.addEventListener("pointerup", this.onUp); cv.addEventListener("pointercancel", this.onUp);
     this.ro = new ResizeObserver(() => this.resize()); this.ro.observe(host); this.resize();
     this.io = new IntersectionObserver((e) => { this.seen = e[e.length - 1].isIntersecting; this.wake(); }); this.io.observe(host);
-    document.addEventListener("visibilitychange", this.wake); this.frame(performance.now());
+    cv.addEventListener("webglcontextlost", this.lost); document.addEventListener("visibilitychange", this.wake); this.frame(performance.now());
   }
 
   /* ---- setup helpers ---- */
@@ -120,23 +122,27 @@ export class BeachRenderer {
           const l = R * 0.34 * Math.sin(Math.PI * Math.min(1, t * 0.86 + 0.12)) * (0.85 + r() * 0.3); for (const q of [-1, 1]) { const b = an + q * (1.05 - 0.45 * t); g.lineWidth = 4.6 * (1 - t * 0.45); g.beginPath(); g.moveTo(nx, ny); g.quadraticCurveTo(nx + Math.cos(b) * l * 0.6, ny + Math.sin(b) * l * 0.6, nx + Math.cos(b - q * 0.3) * l, ny + Math.sin(b - q * 0.3) * l); g.stroke(); } px = nx; py = ny; } }
       g.lineWidth = 15; g.beginPath(); g.moveTo(x, y); g.quadraticCurveTo(x + R * 0.9, y + R * 0.35, x + R * 2.4, y + R * 0.75); g.stroke(); };
     [[700, 440, 116], [850, 590, 122], [668, 690, 108], [300, 660, 116], [170, 480, 104], [905, 370, 110], [500, 800, 104]].forEach(([x, y, R]) => tree(x * 2, y * 2, R * 2));
-    // soften everything once at the end. Blurring every leaf by itself needs a full-size copy each time, gigabytes in all, and freezes the browser
+    // soften everything once at the end: blurring each leaf by itself is so slow that the graphics card can give up
     const o = document.createElement("canvas"); o.width = o.height = n; const b = o.getContext("2d", { willReadFrequently: true })!; b.filter = "blur(2px)"; b.drawImage(c, 0, 0);
     const t = new THREE.CanvasTexture(o); t.flipY = false; t.generateMipmaps = true; t.minFilter = THREE.LinearMipmapLinearFilter; t.anisotropy = 4; this.junk.push(t); return t;
   }
 
   /* ---- light ---- */
-  private startBake(k: BeachLook, into: number) {
+  private paint(k: BeachLook, quick: boolean) {
     const s = lookState(k), u = this.cloudMat.uniforms; u.uSunDir.value.copy(s.sunDir); u.uLit.value.copy(s.cloudLit); u.uShade.value.copy(s.cloudShade); u.uCir.value.copy(s.cirrusCol); u.uHor.value.copy(s.horizon); u.uSunC.value.copy(s.sun); u.uCover.value = s.cover; u.uCirrus.value = s.cirrus; u.uSeed.value = s.seed;
-    this.bake = { strip: 0, into };
+    const U = this.U, set = quick ? this.sketch : this.cloud, to = set[0].texture === U.uCloudB.value ? set[1] : set[0], q = this.sketch[0], ms = (this.skyMs * to.width * to.height) / (q.width * q.height);
+    this.bake = { strip: 0, strips: quick ? clamp(Math.ceil(ms / 6), 1, 32) : clamp(Math.ceil(ms / 3), 48, 640), to, quick }; if (quick) { U.uCloudA.value = U.uCloudB.value; U.uCloudB.value = to.texture; this.mix = 0; }
   }
   private bakeStrip() {
-    const t = this.cloud[this.bake.into], w = t.width / this.strips; t.scissorTest = true; t.scissor.set(this.bake.strip * w, 0, w, t.height); t.texture.generateMipmaps = this.bake.strip === this.strips - 1; this.pass(this.cloudMat, t); this.bake.strip++;
+    const b = this.bake, t = b.to, at = (i: number) => Math.round((i * t.width) / b.strips), x = at(b.strip++); t.scissorTest = true; t.scissor.set(x, 0, at(b.strip) - x, t.height); t.texture.generateMipmaps = b.strip === b.strips; this.pass(this.cloudMat, t);
   }
   private light(dt: number) {
-    if (this.bake.strip < this.strips) { this.bakeStrip(); if (this.bake.strip < this.strips) this.bakeStrip(); }
+    const b = this.bake, busy = b.strip < b.strips;
+    if (busy && b.quick) this.bakeStrip();
     else if (this.mix < 1) this.mix = Math.min(1, this.mix + dt / 1.8);
-    else if (this.shown !== this.p.look) { this.shown = this.p.look; const a = this.A; this.A = this.B; this.B = lookState(this.shown); void a; const c = this.U.uCloudA.value; this.U.uCloudA.value = this.U.uCloudB.value; this.U.uCloudB.value = c; this.mix = 0; this.startBake(this.shown, this.cloud[0].texture === c ? 0 : 1); }
+    else if (this.shown !== this.p.look) { this.shown = this.p.look; this.A = this.B; this.B = lookState(this.shown); this.paint(this.shown, true); }
+    else if (b.quick) this.paint(this.shown, false);
+    else if (busy) { this.bakeStrip(); if (b.strip === b.strips) { this.A = this.B; this.U.uCloudA.value = this.U.uCloudB.value; this.U.uCloudB.value = b.to.texture; this.mix = 0; } }
     const m = this.mix, e = m * m * (3 - 2 * m), c = this.cur, U = this.U, p = this.p; mixLook(c, this.A, this.B, e); U.uCloudMix.value = e;
     U.uZenith.value.copy(c.zenith); U.uMid.value.copy(c.mid); U.uHorizon.value.copy(c.horizon); U.uGlow.value.copy(c.glow); U.uSunCol.value.copy(c.sun); U.uAmb.value.copy(c.amb); U.uSunDir.value.copy(c.sunDir);
     U.uKeyDir.value.copy(c.sunDir); U.uKeyDir.value.y = Math.max(U.uKeyDir.value.y, 0.3); U.uKeyDir.value.normalize();
@@ -220,12 +226,17 @@ export class BeachRenderer {
     const W = Math.round(w * r), H = Math.round(h * r); if (!this.main) { this.main = this.rt(W, H, THREE.HalfFloatType, 0, true); for (let i = 0; i < 5; i++) this.blooms.push(this.rt(2, 2, THREE.HalfFloatType)); }
     this.main.setSize(W, H); this.blooms.forEach((b, i) => b.setSize(Math.max(2, W >> (i + 1)), Math.max(2, H >> (i + 1)))); this.cam.aspect = w / h; this.cam.updateProjectionMatrix();
   }
+  /* how long the graphics card really takes for something */
+  private timed(f: () => void) { const g = this.gl.getContext() as WebGL2RenderingContext, px = new Uint8Array(4), wait = () => { g.bindFramebuffer(g.FRAMEBUFFER, null); g.readPixels(0, 0, 1, 1, g.RGBA, g.UNSIGNED_BYTE, px); this.gl.setRenderTarget(null); }; wait(); const t = performance.now(); f(); wait(); return performance.now() - t; }
   /* times a few real frames before the first one is shown and picks a resolution this graphics card can hold at 60 a second */
   private calibrate() {
     const g = this.gl.getContext() as WebGL2RenderingContext, px = new Uint8Array(4), one = () => { const t = performance.now(); this.render(1 / 60, 1 / 60); g.bindFramebuffer(g.FRAMEBUFFER, null); g.readPixels(0, 0, 1, 1, g.RGBA, g.UNSIGNED_BYTE, px); return performance.now() - t; };
     one(); one(); const ms = Math.min(one(), one(), one()); if (ms > 12.5) { this.scale = clamp(Math.sqrt(9.5 / (ms - 3)), 0.55, 1); this.resize(); }
   }
-  private wake = () => { if (!this.raf && this.seen && !document.hidden) { this.last = 0; this.raf = requestAnimationFrame(this.frame); } };
+  /* the graphics card was reset: everything drawn so far is gone, so the beach has to be built again */
+  private lost = (e: Event) => { e.preventDefault(); this.dead = true; cancelAnimationFrame(this.raf); this.raf = 0; const cv = this.gl.domElement; cv.addEventListener("webglcontextrestored", () => this.ev.onRestored?.(cv), { once: true }); this.ev.onLost?.(); };
+  private dead = false;
+  private wake = () => { if (!this.raf && !this.dead && this.seen && !document.hidden) { this.last = 0; this.raf = requestAnimationFrame(this.frame); } };
   private frame = (now: number) => {
     this.raf = 0; const gap = this.last ? now - this.last : 16.7; this.last = now;
     if (gap < 200) this.pace(gap); this.dt += (clamp(gap / 1000, 0.002, 0.05) - this.dt) * 0.2; const real = this.dt, dt = this.p.play ? real * this.p.speed : 0;
@@ -233,7 +244,7 @@ export class BeachRenderer {
   };
   /* keeps motion smooth by lowering the resolution a step when frames come late */
   private pace(ms: number) {
-    this.avg += (ms - this.avg) * 0.04; this.calm += ms; this.stats = { ms: this.avg, scale: this.scale }; if (this.calm < 1500 || this.bake.strip < this.strips) return;
+    this.avg += (ms - this.avg) * 0.04; this.calm += ms; this.stats = { ms: this.avg, scale: this.scale }; if (this.calm < 1500 || (this.bake.quick && this.bake.strip < this.bake.strips)) return;
     if (this.avg > 19.5 && this.scale > 0.5) { this.scale = Math.max(0.5, this.scale * 0.87); this.failed++; this.calm = 0; this.avg = 16; this.resize(); }
     else if (this.avg < 17.2 && this.scale < 1 && this.calm > 9000 && this.failed < 4) { this.scale = Math.min(1, this.scale * 1.08); this.calm = 0; this.resize(); }
   }
@@ -244,8 +255,9 @@ export class BeachRenderer {
     let src: THREE.WebGLRenderTarget = this.main; this.blooms.forEach((b, i) => { const u = this.down.uniforms; u.uSrc.value = src.texture; u.uPx.value.set(1 / src.width, 1 / src.height); u.uFirst.value = i ? 0 : 1; this.pass(this.down, b); src = b; });
     const f = this.final.uniforms; f.uSrc.value = this.main.texture; f.uPx.value.set(1 / this.main.width, 1 / this.main.height); [1, 2, 3, 4].forEach((i) => (f["uB" + i].value = this.blooms[i].texture)); this.pass(this.final, null);
   }
-  dispose() {
-    cancelAnimationFrame(this.raf); this.raf = 0; this.seen = false; this.ro.disconnect(); this.io.disconnect(); document.removeEventListener("visibilitychange", this.wake); this.junk.forEach((j) => j.dispose()); this.quad.geometry.dispose(); this.gl.dispose(); this.gl.forceContextLoss(); this.gl.domElement.remove();
+  /* again: the canvas is kept, to build the beach on once more after the graphics card was reset */
+  dispose(again = false) {
+    cancelAnimationFrame(this.raf); this.raf = 0; this.seen = false; this.ro.disconnect(); this.io.disconnect(); document.removeEventListener("visibilitychange", this.wake); const cv = this.gl.domElement; cv.removeEventListener("webglcontextlost", this.lost); cv.removeEventListener("pointerdown", this.onDown); cv.removeEventListener("pointermove", this.onMove); cv.removeEventListener("pointerup", this.onUp); cv.removeEventListener("pointercancel", this.onUp); this.junk.forEach((j) => j.dispose()); this.quad.geometry.dispose(); this.gl.dispose(); if (!again) this.gl.forceContextLoss(); this.gl.domElement.remove();
   }
 }
 export { LOOKS };

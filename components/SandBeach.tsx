@@ -53,13 +53,22 @@ export function SandBeach({
   useEffect(() => setLook(look), [look]); useEffect(() => setAngle(angle), [angle]); useEffect(() => setPen(pen), [pen]);
   const canWrite = phone === true || (phone === false && penOn);
   const p = { look: nowLook, angle: nowAngle, turn, tilt, height, zoom, dragView, fingerSize, grooveDepth, autoWash, washAfter, pen: canWrite, waveSize, waveGap, waveReach, sandFoam, clarity, caustics, wetShine, waterColor: customWater ? waterColor : "", sandColor: customSand ? sandColor : "", glow, saturation, play, speed, quality };
-  const root = useRef<HTMLDivElement>(null), scene = useRef<BeachRenderer | null>(null), key = JSON.stringify(p);
+  const root = useRef<HTMLDivElement>(null), scene = useRef<BeachRenderer | null>(null), key = JSON.stringify(p), now = useRef(p); now.current = p;
 
   useEffect(() => {
-    if (!root.current) return;
-    try { scene.current = new BeachRenderer(root.current, p, { onWriting: (v) => { setWriting(v); if (v) setWrote(true); }, onView: setMoved }); (root.current as any).__beach = scene.current; } catch (e) { console.error(e); setFailed(true); }
-    return () => { scene.current?.dispose(); scene.current = null; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    const el = root.current; if (!el) return; let gone = false, tries = 0;
+    const start = (canvas?: HTMLCanvasElement) => {
+      try {
+        scene.current = new BeachRenderer(el, tries ? { ...now.current, quality: Math.min(now.current.quality, 0.6) } : now.current, {
+          onWriting: (v) => { setWriting(v); if (v) setWrote(true); }, onView: setMoved,
+          // if the graphics card is reset, the beach is built again on the same canvas, a little lighter
+          onLost: () => { setWriting(false); if (++tries > 3) setFailed(true); },
+          onRestored: (cv) => { if (gone || tries > 3) return; scene.current?.dispose(true); start(cv); },
+        }, canvas);
+        (el as any).__beach = scene.current;
+      } catch (e) { console.error(e); setFailed(true); }
+    };
+    start(); return () => { gone = true; scene.current?.dispose(); scene.current = null; };
   }, []);
   // send prop changes to the running scene without starting it again
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -79,7 +88,7 @@ export function SandBeach({
     <div ref={root} className={className} style={{ position: "relative", overflow: "hidden", width: "100%", height: 900, background: "linear-gradient(#EE9FAE,#FF9A58 36%,#DDB9A2 60%)", containerType: "inline-size", userSelect: "none", WebkitUserSelect: "none", ...style }}>
       <style>{CSS}</style>
       <div className="sb-ui">
-        {failed && <div className="sb-hint">This beach needs WebGL 2. Turn on hardware acceleration in your browser to see it.</div>}
+        {failed && <div className="sb-hint">This beach needs WebGL 2 and a working graphics card. Turn on hardware acceleration in your browser to see it.</div>}
         {showButtons && !failed && <>
           {phone !== null && <>
             {hint && <div className={phone ? "sb-hint sb-low" : "sb-hint"} style={{ opacity: canWrite && !wrote ? 1 : 0 }}>{hint}</div>}
