@@ -1,6 +1,8 @@
 # Write in the sand
 
-A beach you can write on, running in the browser. Waves roll in, foam up on the sand and wash your writing away.
+A realistic WebGL beach where you write in the sand and the waves wash it away. Built with React, three.js and GLSL shaders.
+
+The water on the sand is simulated live: each wave rushes up, foams, slides back and meets the next one. Pick from five camera angles and five times of day, on desktop or phone.
 
 ![A wave washing over writing in the sand](beach-preview.jpg)
 

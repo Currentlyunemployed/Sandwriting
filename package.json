@@ -1,5 +1,6 @@
 {
   "name": "write-in-the-sand",
+  "description": "A realistic WebGL beach where you write in the sand and the waves wash it away.",
   "private": true,
   "type": "module",
   "scripts": {
