@@ -113,14 +113,16 @@ export class BeachRenderer {
     const t = new THREE.Data3DTexture(d, n, n, n); t.format = THREE.RGFormat; t.type = THREE.UnsignedByteType; t.minFilter = t.magFilter = THREE.LinearFilter; t.wrapS = t.wrapT = t.wrapR = THREE.RepeatWrapping; t.unpackAlignment = 1; t.needsUpdate = true; this.junk.push(t); return t;
   }
   private palms() {
-    const n = 2048, c = document.createElement("canvas"); c.width = c.height = n; const g = c.getContext("2d")!; g.fillStyle = "#000"; g.fillRect(0, 0, n, n); g.strokeStyle = g.fillStyle = "#fff"; g.lineCap = "round";
-    let s = 7; const r = () => ((s = (s * 16807) % 2147483647) / 2147483647); g.filter = "blur(2px)";
+    const n = 2048, c = document.createElement("canvas"); c.width = c.height = n; const g = c.getContext("2d", { willReadFrequently: true })!; g.fillStyle = "#000"; g.fillRect(0, 0, n, n); g.strokeStyle = g.fillStyle = "#fff"; g.lineCap = "round";
+    let s = 7; const r = () => ((s = (s * 16807) % 2147483647) / 2147483647);
     const tree = (x: number, y: number, R: number) => { const k = 11; for (let i = 0; i < k; i++) { const a = (i / k) * 6.283 + r() * 0.35, L = R * (0.8 + r() * 0.3), bend = (r() - 0.5) * 0.9; let px = x, py = y, an = a; const N = 20;
         for (let j = 1; j <= N; j++) { const t = j / N; an = a + bend * t * t; const nx = px + (Math.cos(an) * L) / N, ny = py + (Math.sin(an) * L) / N; g.lineWidth = 6 * (1 - t) + 2; g.beginPath(); g.moveTo(px, py); g.lineTo(nx, ny); g.stroke();
           const l = R * 0.34 * Math.sin(Math.PI * Math.min(1, t * 0.86 + 0.12)) * (0.85 + r() * 0.3); for (const q of [-1, 1]) { const b = an + q * (1.05 - 0.45 * t); g.lineWidth = 4.6 * (1 - t * 0.45); g.beginPath(); g.moveTo(nx, ny); g.quadraticCurveTo(nx + Math.cos(b) * l * 0.6, ny + Math.sin(b) * l * 0.6, nx + Math.cos(b - q * 0.3) * l, ny + Math.sin(b - q * 0.3) * l); g.stroke(); } px = nx; py = ny; } }
       g.lineWidth = 15; g.beginPath(); g.moveTo(x, y); g.quadraticCurveTo(x + R * 0.9, y + R * 0.35, x + R * 2.4, y + R * 0.75); g.stroke(); };
     [[700, 440, 116], [850, 590, 122], [668, 690, 108], [300, 660, 116], [170, 480, 104], [905, 370, 110], [500, 800, 104]].forEach(([x, y, R]) => tree(x * 2, y * 2, R * 2));
-    const t = new THREE.CanvasTexture(c); t.flipY = false; t.generateMipmaps = true; t.minFilter = THREE.LinearMipmapLinearFilter; t.anisotropy = 4; this.junk.push(t); return t;
+    // soften everything once at the end. Blurring every leaf by itself needs a full-size copy each time, gigabytes in all, and freezes the browser
+    const o = document.createElement("canvas"); o.width = o.height = n; const b = o.getContext("2d", { willReadFrequently: true })!; b.filter = "blur(2px)"; b.drawImage(c, 0, 0);
+    const t = new THREE.CanvasTexture(o); t.flipY = false; t.generateMipmaps = true; t.minFilter = THREE.LinearMipmapLinearFilter; t.anisotropy = 4; this.junk.push(t); return t;
   }
 
   /* ---- light ---- */
